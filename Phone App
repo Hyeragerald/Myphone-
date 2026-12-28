@@ -1,0 +1,611 @@
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.role.RoleManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.CallLog
+import android.provider.ContactsContract
+import android.telecom.VideoProfile
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val initialScreen = intent?.getStringExtra("OPEN_SCREEN") ?: "keypad"
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                DialerApp(
+                    initialScreen = initialScreen,
+                    onRequestDefaultRole = { requestDefaultDialer() }
+                )
+            }
+        }
+    }
+
+    private fun requestDefaultDialer() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager.isRoleAvailable(RoleManager.ROLE_DIALER) &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_DIALER)
+            ) {
+                startActivityForResult(
+                    roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER),
+                    1001
+                )
+            }
+        }
+    }
+}
+
+val BgBlack = Color(0xFF000000)
+val SurfaceDark = Color(0xFF1C1C1E)
+val ButtonDark = Color(0xFF2C2C2E)
+val CallGreen = Color(0xFF34C759)
+val CallRed = Color(0xFFFF3B30)
+val CallBlue = Color(0xFF0A84FF)
+
+data class CallLogItem(
+    val name: String,
+    val number: String,
+    val typeLabel: String,
+    val time: String,
+    val missed: Boolean
+)
+
+data class ContactItem(
+    val name: String,
+    val number: String
+)
+
+@SuppressLint("Range")
+fun loadRealCallLogs(context: Context): List<CallLogItem> {
+    val hasPerm = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.READ_CALL_LOG
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasPerm) {
+        return listOf(
+            CallLogItem("Mama B (Wife)", "0754000001", "Mobile (120)", "16:53", false),
+            CallLogItem("Evodia Njako (Mum)", "0754000002", "Mobile (20)", "13:30", false),
+            CallLogItem("Ndembo Veta (PSV)", "0754000004", "Mobile (2)", "12:50", true)
+        )
+    }
+
+    val list = mutableListOf<CallLogItem>()
+    val sdf = SimpleDateFormat("HH:mm", Locale.getDefault())
+    context.contentResolver.query(
+        CallLog.Calls.CONTENT_URI,
+        null,
+        null,
+        null,
+        "${CallLog.Calls.DATE} DESC"
+    )?.use { cursor ->
+        val nameIdx = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+        val numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+        val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
+        val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
+
+        var count = 0
+        while (cursor.moveToNext() && count < 50) {
+            val number = cursor.getString(numIdx) ?: continue
+            val name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: number
+            val type = cursor.getInt(typeIdx)
+            val dateMillis = cursor.getLong(dateIdx)
+            val missed = type == CallLog.Calls.MISSED_TYPE
+            val typeLabel = when (type) {
+                CallLog.Calls.INCOMING_TYPE -> "Incoming"
+                CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
+                CallLog.Calls.MISSED_TYPE -> "Missed"
+                else -> "Mobile"
+            }
+            list.add(
+                CallLogItem(
+                    name = name,
+                    number = number,
+                    typeLabel = typeLabel,
+                    time = sdf.format(Date(dateMillis)),
+                    missed = missed
+                )
+            )
+            count++
+        }
+    }
+    return list
+}
+
+@SuppressLint("Range")
+fun loadRealContacts(context: Context): List<ContactItem> {
+    val hasPerm = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.READ_CONTACTS
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasPerm) {
+        return listOf(
+            ContactItem("Domitila Hyera (My Young)", "0754100001"),
+            ContactItem("Evodia Njako (Mum)", "0754100002"),
+            ContactItem("Hendrick Hyera (My Young)", "0754100003"),
+            ContactItem("Hyera Gerald", "0754100004"),
+            ContactItem("Mama B (Wife)", "0754100005"),
+            ContactItem("Moses Hyera (Dad)", "0754100006")
+        )
+    }
+
+    val map = LinkedHashMap<String, ContactItem>()
+    context.contentResolver.query(
+        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+        null,
+        null,
+        null,
+        "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+    )?.use { cursor ->
+        val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+        val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+        while (cursor.moveToNext()) {
+            val name = cursor.getString(nameIdx)?.trim() ?: continue
+            val number = cursor.getString(numIdx)?.trim() ?: continue
+            if (!map.containsKey(number)) {
+                map[number] = ContactItem(name = name, number = number)
+            }
+        }
+    }
+    return map.values.toList()
+}
+
+@Composable
+fun DialerApp(initialScreen: String, onRequestDefaultRole: () -> Unit) {
+    val context = LocalContext.current
+    var currentTab by remember { mutableStateOf(initialScreen) }
+    var dialedNumber by remember { mutableStateOf("") }
+    var voicemailNumber by remember { mutableStateOf("100") }
+    var activeContact by remember { mutableStateOf("Huduma kwa Wateja") }
+    var callLogs by remember { mutableStateOf(loadRealCallLogs(context)) }
+    var contacts by remember { mutableStateOf(loadRealContacts(context)) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        callLogs = loadRealCallLogs(context)
+        contacts = loadRealContacts(context)
+    }
+
+    LaunchedEffect(Unit) {
+        permissionLauncher.launch(
+            arrayOf(
+                Manifest.permission.CALL_PHONE,
+                Manifest.permission.ANSWER_PHONE_CALLS,
+                Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_PHONE_STATE
+            )
+        )
+    }
+
+    fun placeCall(number: String, name: String = number) {
+        if (number.isBlank()) return
+        activeContact = name
+        dialedNumber = number
+        val hasCallPerm = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:$number"))
+        runCatching { context.startActivity(intent) }
+        currentTab = "active"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgBlack)
+    ) {
+        when (currentTab) {
+            "calls" -> CallsScreen(
+                logs = callLogs,
+                onCall = { num, name -> placeCall(num, name) },
+                onOpenSettings = { currentTab = "settings" }
+            )
+            "contacts" -> ContactsScreen(
+                contacts = contacts,
+                onCall = { num, name -> placeCall(num, name) }
+            )
+            "keypad" -> KeypadScreen(
+                number = dialedNumber,
+                onNumberChange = { dialedNumber = it },
+                onCall = { placeCall(dialedNumber) }
+            )
+            "voicemail" -> VoicemailScreen(
+                voicemailNumber = voicemailNumber,
+                onNumberChange = { voicemailNumber = it },
+                onDialVoicemail = { placeCall(voicemailNumber, "Voicemail") }
+            )
+            "settings" -> SettingsScreen(
+                onRequestDefaultRole = onRequestDefaultRole,
+                onPreviewIncoming = { currentTab = "incoming" }
+            )
+            "incoming" -> IncomingCallScreen(
+                callerName = "Mama B (Wife)",
+                onAnswer = {
+                    MyInCallService.currentCall?.answer(VideoProfile.STATE_AUDIO_ONLY)
+                    currentTab = "active"
+                },
+                onDecline = {
+                    MyInCallService.currentCall?.disconnect()
+                    currentTab = "calls"
+                }
+            )
+            "active" -> ActiveCallScreen(
+                contactName = activeContact,
+                number = dialedNumber.ifEmpty { "100" },
+                onEndCall = {
+                    MyInCallService.currentCall?.disconnect()
+                    currentTab = "calls"
+                }
+            )
+        }
+
+        if (currentTab !in listOf("incoming", "active")) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(Color(0xE61C1C1E))
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomIcon(Icons.Default.Schedule, currentTab == "calls") { currentTab = "calls" }
+                BottomIcon(Icons.Default.Person, currentTab == "contacts") { currentTab = "contacts" }
+                BottomIcon(Icons.Default.Dialpad, currentTab == "keypad") { currentTab = "keypad" }
+                BottomIcon(Icons.Default.Voicemail, currentTab == "voicemail") { currentTab = "voicemail" }
+                BottomIcon(Icons.Default.Settings, currentTab == "settings") { currentTab = "settings" }
+            }
+        }
+    }
+}
+
+@Composable
+fun BottomIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(if (selected) Color(0xFF3A3A3C) else Color.Transparent)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = if (selected) CallBlue else Color.LightGray)
+    }
+}
+
+@Composable
+fun KeypadScreen(number: String, onNumberChange: (String) -> Unit, onCall: () -> Unit) {
+    val keys = listOf(
+        listOf("1" to "", "2" to "ABC", "3" to "DEF"),
+        listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
+        listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
+        listOf("*" to "", "0" to "+", "#" to "")
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 48.dp, bottom = 100.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(SurfaceDark)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text("SIM 2 · Vodacom", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        }
+
+        Text(
+            text = number.ifEmpty { " " },
+            color = Color.White,
+            fontSize = 36.sp,
+            fontWeight = FontWeight.Light,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            keys.forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    row.forEach { (digit, letters) ->
+                        Box(
+                            modifier = Modifier
+                                .size(78.dp)
+                                .clip(CircleShape)
+                                .background(ButtonDark)
+                                .clickable { onNumberChange(number + digit) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(digit, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Normal)
+                                if (letters.isNotEmpty()) {
+                                    Text(letters, color = Color.LightGray, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(28.dp)
+        ) {
+            Spacer(modifier = Modifier.size(48.dp))
+            Box(
+                modifier = Modifier
+                    .size(74.dp)
+                    .clip(CircleShape)
+                    .background(CallGreen)
+                    .clickable { onCall() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Call, contentDescription = "Piga", tint = Color.White, modifier = Modifier.size(34.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable(enabled = number.isNotEmpty()) { onNumberChange(number.dropLast(1)) },
+                contentAlignment = Alignment.Center
+            ) {
+                if (number.isNotEmpty()) {
+                    Icon(Icons.Default.Backspace, contentDescription = "Futa", tint = Color.LightGray)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CallsScreen(logs: List<CallLogItem>, onCall: (String, String) -> Unit, onOpenSettings: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(top = 42.dp, start = 16.dp, end = 16.dp, bottom = 96.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Calls", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = CallBlue)
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(logs) { item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { onCall(item.number, item.name) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            item.name,
+                            color = if (item.missed) CallRed else Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(item.typeLabel, color = Color.Gray, fontSize = 13.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(item.time, color = Color.Gray, fontSize = 13.sp)
+                        Icon(Icons.Default.Call, contentDescription = "Piga", tint = CallBlue)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ContactsScreen(contacts: List<ContactItem>, onCall: (String, String) -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(top = 42.dp, start = 16.dp, end = 16.dp, bottom = 96.dp)) {
+        Text("Contacts", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(modifier = Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("Hyera Gerald", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("My Card", color = Color.Gray, fontSize = 13.sp)
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(contacts) { item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { onCall(item.number, item.name) }.padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(item.name, color = Color.White, fontSize = 17.sp)
+                    Icon(Icons.Default.Call, contentDescription = "Piga", tint = CallBlue)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun IncomingCallScreen(callerName: String, onAnswer: () -> Unit, onDecline: () -> Unit) {
+    var offsetX by remember { mutableStateOf(0f) }
+    Column(
+        modifier = Modifier.fillMaxSize().background(Color(0xFF101012)).padding(vertical = 64.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(callerName, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Text("Mobile", color = Color.LightGray, fontSize = 16.sp)
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Alarm, contentDescription = null, tint = Color.White)
+                    Text("Remind Me", color = Color.White, fontSize = 12.sp)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Message, contentDescription = null, tint = Color.White)
+                    Text("Message", color = Color.White, fontSize = 12.sp)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp)
+                    .clip(RoundedCornerShape(34.dp))
+                    .background(Color(0x55FFFFFF)),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text("Slide to answer", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(offsetX.roundToInt(), 0) }
+                        .padding(6.dp)
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(CallGreen)
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    if (offsetX > 320f) onAnswer() else offsetX = 0f
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    offsetX = (offsetX + dragAmount).coerceIn(0f, 520f)
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Call, contentDescription = null, tint = Color.White)
+                }
+            }
+
+            TextButton(onClick = onDecline) {
+                Text("Decline", color = CallRed, fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun ActiveCallScreen(contactName: String, number: String, onEndCall: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(BgBlack).padding(vertical = 64.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(modifier = Modifier.size(86.dp).clip(CircleShape).background(Color.Gray), contentAlignment = Alignment.Center) {
+                Text("HW", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(contactName, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text(number, color = Color.LightGray, fontSize = 16.sp)
+            Text("SIM 2 · Vodacom  Calling...", color = Color.Gray, fontSize = 14.sp)
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                ActionBtn(Icons.Default.MicOff, "Mute")
+                ActionBtn(Icons.Default.Dialpad, "Keypad")
+                ActionBtn(Icons.Default.VolumeUp, "Audio")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                ActionBtn(Icons.Default.PersonAdd, "Add")
+                ActionBtn(Icons.Default.Pause, "Hold")
+                ActionBtn(Icons.Default.Contacts, "Contacts")
+            }
+            Box(
+                modifier = Modifier.size(72.dp).clip(CircleShape).background(CallRed).clickable { onEndCall() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.CallEnd, contentDescription = "Kata", tint = Color.White, modifier = Modifier.size(34.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun ActionBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(ButtonDark), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = label, tint = Color.White)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(label, color = Color.White, fontSize = 12.sp)
+    }
+}
+
+@Composable
+fun VoicemailScreen(voicemailNumber: String, onNumberChange: (String) -> Unit, onDialVoicemail: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(top = 48.dp, start = 20.dp, end = 20.dp)) {
+        Text("Voicemail", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(modifier = Modifier.height(16.dp))
+        OutlinedTextField(
+            value = voicemailNumber,
+            onValueChange = onNumberChange,
+            label = { Text("Namba ya Voicemail (mfano Vodacom)") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(onClick = onDialVoicemail, colors = ButtonDefaults.buttonColors(containerColor = CallGreen)) {
+            Icon(Icons.Default.Voicemail, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Piga Voicemail")
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(onRequestDefaultRole: () -> Unit, onPreviewIncoming: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(top = 48.dp, start = 20.dp, end = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Settings", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Button(onClick = onRequestDefaultRole, modifier = Modifier.fillMaxWidth()) {
+            Text("Weka iwe Default Phone App (Android 17)")
+        }
+        OutlinedButton(onClick = onPreviewIncoming, modifier = Modifier.fillMaxWidth()) {
+            Text("Jaribu skrini ya Slide to answer")
+        }
+    }
+}
